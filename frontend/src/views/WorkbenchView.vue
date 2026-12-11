@@ -129,14 +129,25 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
-const stats = computed(() => [
-  { label: meta.metrics[0], value: total.value },
-  { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
-  {
-    label: meta.metrics[2],
-    value: rows.value.filter((row) => row.status === (meta.statuses.includes('已确认') ? '已确认' : meta.statuses[meta.statuses.length - 1])).length,
-  },
-])
+const stats = computed(() => {
+  const pendingStatuses = meta.statuses.filter((status) => !['已确认', '观察完成', '已重排', '补核保留', '已撤回'].includes(status))
+  const closedStatuses = meta.statuses.filter((status) => ['已确认', '观察完成', '已重排'].includes(status))
+  return [
+    { label: meta.metrics[0], value: total.value },
+    {
+      label: meta.metrics[1],
+      value: rows.value.filter((row) => pendingStatuses.includes(String(row.status))).length,
+    },
+    {
+      label: meta.metrics[2],
+      value: rows.value.filter((row) =>
+        closedStatuses.length
+          ? closedStatuses.includes(String(row.status))
+          : String(row.status) === meta.statuses[meta.statuses.length - 1],
+      ).length,
+    },
+  ]
+})
 const statusSummary = computed(() =>
   meta.statuses.map((status) => ({
     status,
@@ -222,7 +233,9 @@ async function fetchCrossData(endpoint: string) {
   try {
     const id = rows.value.length > 0 ? String(rows.value[0].id) : '1'
     let url = `/api/business/${endpoint}`
-    if (!endpoint.includes('dashboard') && !endpoint.includes('freeze') && !endpoint.includes('hold-plan')) {
+    // 已带子路径的端点（如 seedcorrect/1/followup）按完整路径请求，
+    // 简单端点沿用首行 id 拼接的既有约定。
+    if (!endpoint.includes('/') && !endpoint.includes('dashboard') && !endpoint.includes('freeze') && !endpoint.includes('hold-plan')) {
       url = `${url}/${id}`
     }
     const response = await request(url)

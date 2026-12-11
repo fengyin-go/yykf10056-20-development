@@ -1,11 +1,26 @@
 """跨模块业务链路 API：串联多个农事领域服务。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 
 from app.services import SERVICES
 
 router = APIRouter(prefix="/api/business", tags=["跨模块业务"])
+
+
+class CrewRequisition(BaseModel):
+    班组编号: str
+    作业时段: str
+    田块编号: str
+    采用品种: str
+    依据记录: str | None = ""
+    凭据用途: str | None = ""
+    关联更正联: str | None = ""
+
+
+class ReschedulePayload(BaseModel):
+    派班编号: str = Field(..., description="按晚熟记录新建的派班安排编号")
 
 
 @router.get("/field-soil/{field_id}")
@@ -129,3 +144,49 @@ def handover_freeze():
     if not svc:
         raise HTTPException(500, "handover 服务未就绪")
     return svc.freeze_incomplete()
+
+
+@router.post("/seasonplan/{plan_id}/requisition")
+def submit_requisition(plan_id: int, payload: CrewRequisition):
+    """季末计划 → 领工：两田并发申领同一班组时段，只有一方取得人手。"""
+    svc = SERVICES.get("seasonplan")
+    if not svc:
+        raise HTTPException(500, "seasonplan 服务未就绪")
+    result = svc.requisition_crew(plan_id, payload.model_dump())
+    if not result.get("ok"):
+        status_code = 404 if "不存在" in result.get("error", "") else 409
+        raise HTTPException(status_code, result.get("error", "领工办理失败"))
+    return result
+
+
+@router.get("/seedcorrect/{correction_id}/followup")
+def correction_followup(correction_id: int):
+    """实播品种更正联 → 续办全貌：原安排、新安排与班组占用状态。"""
+    svc = SERVICES.get("seedcorrect")
+    if not svc:
+        raise HTTPException(500, "seedcorrect 服务未就绪")
+    result = svc.followup_snapshot(correction_id)
+    if not result.get("ok"):
+        raise HTTPException(404, result.get("error", "更正联查询失败"))
+    return result
+
+
+@router.post("/seedcorrect/{correction_id}/reschedule")
+def reschedule_correction(correction_id: int, payload: ReschedulePayload):
+    """更正联 → 挂接按晚熟记录新建的派班安排，完成重新排班。"""
+    svc = SERVICES.get("seedcorrect")
+    if not svc:
+        raise HTTPException(500, "seedcorrect 服务未就绪")
+    entry, message = svc.attach_and_reschedule(correction_id, payload.派班编号)
+    if entry is None:
+        raise HTTPException(409, message)
+    return {"ok": True, "message": message, "entry": entry}
+
+
+@router.get("/laborassign/crew-board")
+def crew_slot_board():
+    """派班安排 → 班组时段占用看板：已占用与待排一目了然。"""
+    svc = SERVICES.get("laborassign")
+    if not svc:
+        raise HTTPException(500, "laborassign 服务未就绪")
+    return svc.crew_slot_board()

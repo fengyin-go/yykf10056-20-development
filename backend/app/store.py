@@ -15,6 +15,8 @@ class Store:
         self.path = Path(os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.active = ContextVar("workbench_transaction", default=None)
+        # 跨模块事务（edit_many）的模块快照，事务内 rows() 统一从这里读。
+        self.snapshot = ContextVar("workbench_snapshot", default=None)
         with closing(self.connect()) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
@@ -24,6 +26,16 @@ class Store:
                 [
                     (name, json.dumps(rows, ensure_ascii=False))
                     for name, rows in SEED_ROWS.items()
+                ],
+            )
+            # 旧库升级：新增模块在既有数据库里补齐空表，避免读不到模块。
+            known = {name for (name,) in db.execute("SELECT name FROM modules")}
+            db.executemany(
+                "INSERT OR IGNORE INTO modules VALUES (?,?)",
+                [
+                    (name, json.dumps(rows, ensure_ascii=False))
+                    for name, rows in SEED_ROWS.items()
+                    if name not in known
                 ],
             )
 
@@ -45,6 +57,33 @@ class Store:
             finally:
                 self.active.reset(token)
 
+    @contextmanager
+    def edit_many(self, modules):
+        """跨模块事务：一次写入多个模块，整笔提交或整笔回滚。
+
+        事务内所有模块共享同一个数据库连接与快照；BEGIN IMMEDIATE 取得
+        写锁，两个经办同时提交同一班组领工时只有一笔能进入临界区。
+        """
+        ordered = list(dict.fromkeys(modules))
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            snapshot = {name: self.read(db, name) for name in ordered}
+            primary = ordered[0]
+            token = self.active.set((db, primary, snapshot[primary]))
+            snap_token = self.snapshot.set(snapshot)
+            try:
+                yield snapshot
+                db.executemany(
+                    "UPDATE modules SET records=? WHERE name=?",
+                    [
+                        (json.dumps(records, ensure_ascii=False), name)
+                        for name, records in snapshot.items()
+                    ],
+                )
+            finally:
+                self.active.reset(token)
+                self.snapshot.reset(snap_token)
+
     @staticmethod
     def read(db, module):
         row = db.execute(
@@ -59,7 +98,13 @@ class Store:
         active = self.active.get()
         if active:
             db, current, records = active
-            return records if module == current else self.read(db, module)
+            if module == current:
+                return records
+            # 跨模块事务（edit_many）：快照保存在 ContextVar，事务内读到同一份数据。
+            snapshot = self.snapshot.get()
+            if snapshot is not None and module in snapshot:
+                return snapshot[module]
+            return self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 

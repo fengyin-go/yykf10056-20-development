@@ -85,6 +85,12 @@ export const CROSS_MODULE_MAP: Record<string, Array<{ label: string; endpoint: s
   seed: [
     { label: '种植计划关联', endpoint: 'seed-seaplan' },
   ],
+  seedcorrect: [
+    { label: '续办全貌查询', endpoint: 'seedcorrect/1/followup' },
+  ],
+  laborassign: [
+    { label: '班组时段占用看板', endpoint: 'laborassign/crew-board' },
+  ],
   fertilize: [
     { label: '肥力质检建议', endpoint: 'fertilize-quality' },
   ],
@@ -113,5 +119,6 @@ export const CROSS_MODULE_MAP: Record<string, Array<{ label: string; endpoint: s
   seasonplan: [
     { label: '计划阻塞检查', endpoint: 'change-hold-plan' },
     { label: '全模块看板', endpoint: 'progress-dashboard' },
+    { label: '班组时段占用看板', endpoint: 'laborassign/crew-board' },
   ],
 }
